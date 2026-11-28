@@ -4,6 +4,7 @@ from pydantic_settings import BaseSettings
 class Settings(BaseSettings):
     APP_NAME: str = "CodePulse API"
     DEBUG: bool = True
+    FRONTEND_URL: str = "http://localhost:5173"
 
     DATABASE_URL: str
     SECRET_KEY: str
