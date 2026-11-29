@@ -27,6 +27,7 @@ from google import genai
 from google.genai.errors import APIError, ClientError
 
 from app.core.config import settings
+from app.services.gemini_quota import GeminiQuotaExceeded, reserve_attempt
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ T = TypeVar("T")
 # accurate, non-fabricated status messages.
 KIND_PROVIDER_UNAVAILABLE = "provider_unavailable"  # 5xx / UNAVAILABLE / high demand
 KIND_RATE_LIMITED = "rate_limited"                  # 429 / RESOURCE_EXHAUSTED
+KIND_DAILY_QUOTA = "daily_quota_exhausted"
 KIND_AUTH = "auth"                                  # 401 / 403 — never retry
 KIND_BAD_REQUEST = "bad_request"                    # 400 — never retry
 KIND_TIMEOUT = "timeout"
@@ -99,6 +101,8 @@ def classify_gemini_exception(exc: BaseException) -> tuple[str, bool]:
 
     status = _extract_status_code(exc)
     text = _extract_status_text(exc)
+    if status == 429 and any(token in text for token in ("per day", "per_day", "daily", "rpd")):
+        return KIND_DAILY_QUOTA, False
 
     # Network-level failures surface as APIError without a usable status or
     # as generic connection errors from the HTTP layer.
@@ -198,7 +202,9 @@ def _setting_int(name: str, default: int) -> int:
 
 def gemini_model_chain() -> list[str]:
     """Return the ordered list of models to try (primary first, fallback second)."""
-    primary = _setting_str("GEMINI_MODEL", "gemini-3.5-flash") or "gemini-3.5-flash"
+    primary = _setting_str("GEMINI_MODEL", None)
+    if not primary:
+        return []
     models = [primary]
     fallback = _setting_str("GEMINI_FALLBACK_MODEL", None)
     if fallback and fallback != primary:
@@ -209,7 +215,7 @@ def gemini_model_chain() -> list[str]:
 def gemini_retry_policy() -> tuple[int, float, float]:
     """Return ``(max_retries, base_delay_seconds, max_delay_seconds)``."""
     return (
-        max(0, _setting_int("GEMINI_MAX_RETRIES", 2)),
+        max(0, _setting_int("GEMINI_MAX_RETRIES", 1)),
         max(0.0, _setting_float("GEMINI_RETRY_BASE_DELAY_SECONDS", 0.5)),
         max(0.1, _setting_float("GEMINI_RETRY_MAX_DELAY_SECONDS", 8.0)),
     )
@@ -221,20 +227,48 @@ def retry_delay_seconds(attempt: int, base: float, cap: float) -> float:
     return random.uniform(0.0, ceiling)
 
 
+def provider_retry_delay(exc: BaseException) -> float | None:
+    """Read Retry-After or google.rpc.RetryInfo without exposing error text."""
+    from datetime import datetime, timezone
+    from email.utils import parsedate_to_datetime
+    headers = getattr(exc, "headers", None) or getattr(getattr(exc, "response", None), "headers", None)
+    raw = headers.get("retry-after") if hasattr(headers, "get") else None
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            try:
+                return max(0.0, (parsedate_to_datetime(raw) - datetime.now(timezone.utc)).total_seconds())
+            except (TypeError, ValueError, OverflowError):
+                pass
+    details = getattr(exc, "response_json", None)
+    if isinstance(details, dict):
+        for detail in details.get("error", {}).get("details", []):
+            delay = detail.get("retryDelay") if isinstance(detail, dict) else None
+            if isinstance(delay, str) and delay.endswith("s"):
+                try:
+                    return max(0.0, float(delay[:-1]))
+                except ValueError:
+                    pass
+    return None
+
+
 def _log_attempt(
     endpoint: str,
     model: str,
     attempt: int,
     kind: str,
     duration_ms: float,
+    status: int | None = None,
 ) -> None:
-    logger.warning(
-        "gemini_call endpoint=%s model=%s attempt=%d outcome=%s duration_ms=%.0f",
+    logger.log(logging.INFO if kind == "success" else logging.WARNING,
+        "gemini_call endpoint=%s model=%s attempt=%d outcome=%s duration_ms=%.0f status=%s",
         endpoint,
         model,
         attempt,
         kind,
         duration_ms,
+        status,
     )
 
 
@@ -247,6 +281,7 @@ async def run_with_retries_async(
     base_delay: float,
     max_delay: float,
     timeout: float,
+    quota_bind=None,
 ) -> T:
     """Run an async-provider call (already wrapped via ``asyncio.to_thread``-safe
     ``fn`` returning an awaitable-free callable executed in executor) with
@@ -263,12 +298,14 @@ async def run_with_retries_async(
 
     for attempt in range(max_retries + 1):
         start = time.monotonic()
+        retry_after = None
         try:
+            reserve_attempt(quota_bind)
             result = await asyncio.wait_for(
                 asyncio.to_thread(fn), timeout=timeout
             )
             duration_ms = (time.monotonic() - start) * 1000
-            _log_attempt(endpoint, model, attempt, "success", duration_ms)
+            _log_attempt(endpoint, model, attempt, "success", duration_ms, 200)
             return result
         except asyncio.TimeoutError:
             duration_ms = (time.monotonic() - start) * 1000
@@ -287,16 +324,21 @@ async def run_with_retries_async(
             last_error = exc
             duration_ms = (time.monotonic() - start) * 1000
             _log_attempt(endpoint, model, attempt, exc.kind, duration_ms)
+        except GeminiQuotaExceeded as exc:
+            raise GeminiProviderError(str(exc), kind=KIND_DAILY_QUOTA if exc.daily else KIND_RATE_LIMITED) from exc
         except Exception as exc:
             duration_ms = (time.monotonic() - start) * 1000
             kind, retryable = classify_gemini_exception(exc)
-            _log_attempt(endpoint, model, attempt, kind, duration_ms)
+            _log_attempt(endpoint, model, attempt, kind, duration_ms, _extract_status_code(exc))
             last_error = _provider_error_for_kind(kind, exc)
+            retry_after = provider_retry_delay(exc)
             if not retryable:
                 raise last_error from exc
 
         if attempt < max_retries:
-            delay = retry_delay_seconds(attempt, base_delay, max_delay)
+            delay = max(retry_delay_seconds(attempt, base_delay, max_delay), retry_after or 0.0)
+            if delay > max_delay:
+                break
             logger.debug(
                 "gemini_call endpoint=%s model=%s retry_in=%.2fs",
                 endpoint,
@@ -319,6 +361,7 @@ def _provider_error_for_kind(kind: str, exc: BaseException) -> GeminiProviderErr
         KIND_RATE_LIMITED: (
             "AI Coach rate limit reached. Please try again shortly."
         ),
+        KIND_DAILY_QUOTA: "The AI Coach daily quota is exhausted. Please try tomorrow.",
         KIND_AUTH: (
             "AI Coach is not accessible: invalid or unauthorized API key."
         ),
@@ -354,7 +397,7 @@ class GeminiService:
     def __init__(self) -> None:
         api_key: str | None = settings.GEMINI_API_KEY
         self._models: list[str] = gemini_model_chain()
-        self._model: str = self._models[0]
+        self._model: str = self._models[0] if self._models else ""
         self._timeout: float = _setting_float(
             "GEMINI_TIMEOUT_SECONDS", 30.0
         ) or 30.0
@@ -363,17 +406,20 @@ class GeminiService:
         self._base_delay = base_delay
         self._max_delay = max_delay
 
-        if not api_key or not isinstance(api_key, str):
+        if not api_key or not isinstance(api_key, str) or not self._models:
             self._configured = False
             self._client = None
-            logger.debug("GeminiService: GEMINI_API_KEY not set — service disabled.")
+            logger.debug("GeminiService: API key or model not configured — service disabled.")
         else:
             # Never log the key itself.
             logger.debug(
                 "GeminiService: API key configured, models=%s", self._models
             )
             self._configured = True
-            self._client = genai.Client(api_key=api_key)
+            self._client = genai.Client(api_key=api_key, http_options={
+                "timeout": int(self._timeout * 1000),
+                "retry_options": {"attempts": 1},
+            })
 
         # Observability: model + token usage from the most recent successful
         # call, when the provider returns them. Best-effort — stays None when
@@ -414,8 +460,8 @@ class GeminiService:
         """
         if not self._configured or self._client is None:
             raise GeminiNotConfiguredError(
-                "Gemini API key not configured. "
-                "Set GEMINI_API_KEY in the backend .env file."
+                "Gemini is not configured. Set GEMINI_API_KEY and GEMINI_MODEL "
+                "in the backend environment."
             )
 
         system_instruction = self._build_system_instruction(
@@ -467,7 +513,7 @@ class GeminiService:
             except GeminiProviderError as exc:
                 last_error = exc
                 # Permanent errors (auth, bad request) — do not try other models.
-                if exc.kind in (KIND_AUTH, KIND_BAD_REQUEST):
+                if exc.kind in (KIND_AUTH, KIND_BAD_REQUEST, KIND_DAILY_QUOTA):
                     raise
                 # Transient exhaustion or model-level failures → next model.
                 if model != self._models[-1]:

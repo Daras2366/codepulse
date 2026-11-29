@@ -34,7 +34,7 @@ def _script_directory() -> ScriptDirectory:
 def test_migration_chain_has_single_head():
     heads = _script_directory().get_heads()
     assert len(heads) == 1
-    assert heads[0] == COACH_REVISION
+    assert heads[0] == "b6c42d9e1f20"
 
 
 def test_coach_migration_upgrade_downgrade_upgrade():
@@ -52,3 +52,16 @@ def test_coach_migration_upgrade_downgrade_upgrade():
 
             revision.module.upgrade()
             assert set(inspect(conn).get_table_names()) == COACH_TABLES
+
+
+def test_gemini_budget_cache_migration_round_trip():
+    revision = _script_directory().get_revision("b6c42d9e1f20")
+    engine = create_engine("sqlite://")
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            revision.module.upgrade()
+            assert set(inspect(conn).get_table_names()) == {
+                "gemini_quota", "coach_recommendation_cache"
+            }
+            revision.module.downgrade()
+            assert inspect(conn).get_table_names() == []

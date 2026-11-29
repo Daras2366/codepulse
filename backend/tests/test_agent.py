@@ -932,6 +932,7 @@ class TestAgentEndpointBehaviour:
             return get_agent_recommendations(
                 current_user=test_user,
                 db=db,
+                force_refresh=True,
             )
 
     def test_not_configured_returns_response_with_is_configured_false(

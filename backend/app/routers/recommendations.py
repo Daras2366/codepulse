@@ -322,7 +322,7 @@ async def chat_with_coach(
         return ChatResponse(
             response=(
                 "AI Coach is not configured. "
-                "Please set GEMINI_API_KEY in the backend environment."
+                "Please set GEMINI_API_KEY and GEMINI_MODEL in the backend environment."
             ),
             is_configured=False,
         )
@@ -446,9 +446,8 @@ async def chat_stream(
                     events.put(event)
             except Exception as exc:  # defensive — stream_chat handles its own
                 logger.warning(
-                    "chat_stream worker failed user_id=%d: %s",
-                    current_user.id,
-                    exc,
+                    "chat_stream worker failed type=%s",
+                    type(exc).__name__,
                 )
                 events.put(
                     {
@@ -714,7 +713,7 @@ def get_agent_recommendations(
     the agent's reasoning, and observability metadata (tool calls made).
 
     Caching: successful results are cached per user for
-    ``AI_COACH_RECOMMEND_CACHE_TTL_SECONDS`` (default 6h). The cache key
+    ``AI_COACH_RECOMMEND_CACHE_TTL_SECONDS`` (default 24h). The cache key
     covers the user's submission state, active goals, model, and prompt
     version. Pass ``force_refresh=true`` to bypass the cache (still subject
     to the per-user rate limit).
@@ -722,9 +721,12 @@ def get_agent_recommendations(
     _enforce_rate_limit(current_user.id, "RECOMMEND")
 
     fingerprint = coach_cache.compute_fingerprint(db, current_user.id)
+    prior_cached = coach_cache.get_cached(
+        current_user.id, fingerprint, db, fresh_from_db=force_refresh
+    )
 
     if not force_refresh:
-        cached = coach_cache.get_cached(current_user.id, fingerprint)
+        cached = prior_cached
         if cached is not None:
             CoachObservabilityService(db).record_run(
                 user_id=current_user.id,
@@ -742,22 +744,24 @@ def get_agent_recommendations(
     # Serialize generation per fingerprint so concurrent identical requests
     # don't run the agent loop in parallel; re-check the cache inside the
     # lock in case another request just populated it.
-    with coach_cache.generation_lock(current_user.id, fingerprint):
-        if not force_refresh:
-            cached = coach_cache.get_cached(current_user.id, fingerprint)
-            if cached is not None:
-                CoachObservabilityService(db).record_run(
-                    user_id=current_user.id,
-                    endpoint=ENDPOINT_RECOMMEND,
-                    model=_model_name(),
-                    cache_hit=True,
-                )
-                payload = dict(cached["payload"])
-                return AgentRecommendationResponse(
-                    **payload,
-                    from_cache=True,
-                    refreshed_at=cached.get("refreshed_at"),
-                )
+    with coach_cache.generation_lock(current_user.id, fingerprint, db):
+        cached = coach_cache.get_cached(current_user.id, fingerprint, db, fresh_from_db=True)
+        if cached is not None and (
+            not force_refresh or prior_cached is None
+            or cached.get("refreshed_at") != prior_cached.get("refreshed_at")
+        ):
+            CoachObservabilityService(db).record_run(
+                user_id=current_user.id,
+                endpoint=ENDPOINT_RECOMMEND,
+                model=_model_name(),
+                cache_hit=True,
+            )
+            payload = dict(cached["payload"])
+            return AgentRecommendationResponse(
+                **payload,
+                from_cache=True,
+                refreshed_at=cached.get("refreshed_at"),
+            )
 
         return _generate_agent_recommendations(
             current_user=current_user,
@@ -898,6 +902,7 @@ def _generate_agent_recommendations(
             fingerprint,
             response.model_dump(exclude={"from_cache", "refreshed_at"}),
             refreshed_at=refreshed_at,
+            db=db,
         )
 
     return response

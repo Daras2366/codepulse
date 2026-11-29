@@ -20,3 +20,4 @@ from .achievement import Achievement
 from .user_achievement import UserAchievement
 
 from .coach import CoachRun, CoachRecommendation, CoachFeedback
+from .gemini_state import GeminiQuota, CoachRecommendationCache

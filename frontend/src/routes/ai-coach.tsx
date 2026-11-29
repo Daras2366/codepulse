@@ -217,14 +217,18 @@ function RecommendationCard({ rec }: { rec: Recommendation }) {
 
 function agentErrorMessage(data: AgentRecommendationResponse | undefined, queryError: unknown) {
   const kind = data?.error_kind;
-  if (kind === "provider_unavailable" || kind === "rate_limited" || kind === "timeout") {
-    return "The AI provider is temporarily unavailable (high demand or rate limit). Your deterministic recommendations above are unaffected — try again shortly.";
-  }
+  if (kind === "daily_quota_exhausted") return "AI Coach has used today's Gemini allowance. Try again tomorrow; your regular recommendations are still available.";
+  if (kind === "rate_limited") return "Gemini's minute limit has been reached. Please wait about a minute before retrying.";
+  if (kind === "provider_unavailable") return "Gemini is temporarily overloaded. Please try again later.";
+  if (kind === "timeout") return "Gemini took too long to respond. Please try again.";
+  if (kind === "model_unavailable" || kind === "bad_request") return "The configured Gemini model cannot handle this request. Check the model settings on Render.";
   if (kind === "auth") {
     return "The configured Gemini API key was rejected. Check GEMINI_API_KEY in the backend environment.";
   }
   if (data?.error) return `AI recommendations failed: ${data.error}`;
-  if (queryError) return "Failed to reach the AI recommendation service. Please try again.";
+  if (queryError instanceof ApiError && queryError.status === 429) return "Too many requests. Please wait before retrying.";
+  if (queryError instanceof ApiError && queryError.status === 503) return "The backend may be waking up or Gemini is temporarily unavailable. Please try again shortly.";
+  if (queryError) return "Could not reach the AI recommendation service. Check your connection and try again.";
   return "AI recommendations failed. Please try again.";
 }
 
@@ -358,6 +362,8 @@ function AgentRecommendationsSection() {
     queryFn: () => getAgentRecommendations(false),
     enabled,
     retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnMount: false,
   });
 
   // Force refresh bypasses the server-side cache but still respects the
@@ -374,7 +380,6 @@ function AgentRecommendationsSection() {
 
   const start = () => {
     setEnabled(true);
-    queryClient.invalidateQueries({ queryKey: ["agent-recommendations"] });
   };
 
   const refreshedLabel = formatRefreshTime(data?.refreshed_at);
@@ -429,6 +434,7 @@ function AgentRecommendationsSection() {
           </p>
           <button
             onClick={() => refetch()}
+            disabled={isLoading || refreshMutation.isPending}
             className="flex items-center gap-2 rounded-2xl bg-violet px-4 py-2 text-caption font-medium text-white transition-colors hover:bg-violet/90"
           >
             <RefreshCw className="h-4 w-4" />
@@ -439,7 +445,7 @@ function AgentRecommendationsSection() {
         <div className="rounded-2xl bg-muted/50 p-4">
           <p className="text-body text-muted-foreground">
             AI recommendations are not configured. Set{" "}
-            <code className="font-mono">GEMINI_API_KEY</code> in the backend environment to enable
+            <code className="font-mono">GEMINI_API_KEY</code> and <code className="font-mono">GEMINI_MODEL</code> in the backend environment to enable
             this feature.
           </p>
         </div>
@@ -451,6 +457,7 @@ function AgentRecommendationsSection() {
           </p>
           <button
             onClick={() => refetch()}
+            disabled={isLoading || refreshMutation.isPending}
             className="flex items-center gap-2 rounded-2xl bg-violet px-4 py-2 text-caption font-medium text-white transition-colors hover:bg-violet/90"
           >
             <RefreshCw className="h-4 w-4" />
@@ -799,7 +806,7 @@ function ChatSection({ profile }: { profile: PerformanceProfile | undefined }) {
     const text = (overrideMessage ?? message).trim();
     if (!text || isChatPending) return;
 
-    if (!overrideMessage) setMessage("");
+    setMessage("");
     setPendingUserMessage(null);
     setSendErrorMessage(null);
 
@@ -816,7 +823,7 @@ function ChatSection({ profile }: { profile: PerformanceProfile | undefined }) {
     let accumulated = "";
     let settled = false;
 
-    const fail = (notConfigured = false, validationError = false) => {
+    const fail = (notConfigured = false, validationError = false, kind?: string) => {
       if (settled) return;
       settled = true;
       setIsChatPending(false);
@@ -830,17 +837,24 @@ function ChatSection({ profile }: { profile: PerformanceProfile | undefined }) {
           {
             role: "assistant",
             content:
-              "AI Coach is not configured. Set GEMINI_API_KEY in the backend " +
+              "AI Coach is not configured. Set GEMINI_API_KEY and GEMINI_MODEL in the backend " +
               "environment to enable chat.",
           },
         ]);
       } else {
         setConversationHistory(priorHistory);
         setPendingUserMessage(text);
+        setMessage(text);
         setSendErrorMessage(
           validationError
             ? "Message couldn't be sent. Please try again."
-            : "Message failed to send — the AI provider may be temporarily unavailable. Your message is preserved.",
+            : kind === "daily_quota_exhausted" ? "AI Coach's daily allowance is exhausted. Try again tomorrow; your message is saved."
+            : kind === "rate_limited" ? "Gemini's minute limit was reached. Wait about a minute; your message is saved."
+            : kind === "provider_unavailable" ? "Gemini is temporarily overloaded. Your message is saved."
+            : kind === "model_unavailable" || kind === "bad_request" ? "The Gemini model is unavailable or unsupported. Your message is saved."
+            : kind === "network" ? "The network connection failed. Your message is saved."
+            : kind === "timeout" ? "The request timed out. Your message is saved."
+            : "Message failed to send. Your message is saved.",
         );
       }
     };
@@ -867,14 +881,15 @@ function ChatSection({ profile }: { profile: PerformanceProfile | undefined }) {
           setStreamText("");
         },
         onError: (errorKind) => {
-          fail(errorKind === "not_configured");
+          fail(errorKind === "not_configured", false, errorKind);
         },
       },
       controller.signal,
     )
       .catch((err) => {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        fail(false, err instanceof ApiError && [400, 413, 422].includes(err.status ?? 0));
+        fail(false, err instanceof ApiError && [400, 413, 422].includes(err.status ?? 0),
+          err instanceof ApiError ? err.status === 429 ? "rate_limited" : err.status === 503 ? "provider_unavailable" : "network" : "network");
       })
       .finally(() => {
         // Stream ended without done/error (e.g. server closed early).
@@ -953,6 +968,7 @@ function ChatSection({ profile }: { profile: PerformanceProfile | undefined }) {
             </div>
             <button
               onClick={() => handleSendMessage(pendingUserMessage)}
+              disabled={isChatPending}
               className="flex shrink-0 items-center gap-1.5 rounded-xl bg-pink px-3 py-1.5 text-caption font-medium text-white transition-colors hover:bg-pink/90"
             >
               <RotateCcw className="h-3.5 w-3.5" />

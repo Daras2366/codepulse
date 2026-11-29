@@ -49,16 +49,19 @@ Add these to your backend environment (`.env` file in the `backend/` directory):
 # Gemini AI Coach Configuration
 # Get your API key from: https://makersuite.google.com/app/apikey
 GEMINI_API_KEY=your-gemini-api-key-here
-GEMINI_MODEL=gemini-3.5-flash
+GEMINI_MODEL=<exact model ID verified for your API key>
 # Optional fallback model tried when the primary is unavailable (503/404).
 # Must be verified against BOTH generate_content (agent) and
 # interactions.create (chat) before enabling. Leave unset to disable.
 # GEMINI_FALLBACK_MODEL=
 # Bounded retries with exponential backoff + jitter for transient errors.
-# GEMINI_MAX_RETRIES=2
+# GEMINI_MAX_RETRIES=1
 # GEMINI_RETRY_BASE_DELAY_SECONDS=0.5
 # GEMINI_RETRY_MAX_DELAY_SECONDS=8.0
 # GEMINI_TIMEOUT_SECONDS=30
+# GEMINI_REQUESTS_PER_MINUTE=5
+# GEMINI_REQUESTS_PER_DAY=20
+# AI_COACH_RECOMMEND_CACHE_TTL_SECONDS=86400
 ```
 
 ### How to Get a Gemini API Key
@@ -69,11 +72,23 @@ GEMINI_MODEL=gemini-3.5-flash
 4. Copy the API key
 5. Add it to your backend `.env` file as `GEMINI_API_KEY`
 
-### Available Models
+### Find compatible models without using quota unexpectedly
 
-- `gemini-3.5-flash` - Fast, cost-effective (default; verified 2026-11)
-- `gemini-3.8-flash` - Newest, but intermittently slow (>30s) — override GEMINI_MODEL to try it
-- `gemini-3.7-flash` / `gemini-3.6-flash` - Other current flash models
+From `backend/`, run `python scripts/test_gemini_models.py --list` to list exact
+model identifiers. Then run, for example,
+`python scripts/test_gemini_models.py --models MODEL_ID --capabilities text stream tools structured`.
+The script makes one request per selected capability per model, with no retries.
+Chat uses `generate_content_stream` and tool calling; recommendations use
+`generate_content`, tool calling, and structured JSON. The Interactions probe
+checks the legacy chat path. A successful probe is a compatibility indication,
+not a quota guarantee. HTTP 429 means quota or rate limits, 503 means overload,
+404 means the model is unavailable, and 401/403 means authentication or access.
+
+Set `GEMINI_MODEL` on Render to an ID that passed the required probes. Set
+`GEMINI_FALLBACK_MODEL` only if a second model passed. Quota settings count
+every attempt, including retries and fallback requests, in PostgreSQL. Apply
+`alembic upgrade head` before deploying this change. Recommendation responses
+are cached for 24 hours and AI generation starts only when requested.
 
 ## Starting the Project
 

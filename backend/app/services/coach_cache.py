@@ -19,15 +19,18 @@ import hashlib
 import json
 import logging
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator, Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app.core.cache import InProcessTTLCache
 from app.core.config import settings
+from app.core.database import engine
+from app.models.gemini_state import CoachRecommendationCache
 from app.models.enums import GoalStatus
 from app.models.goal import Goal
 from app.models.platform_profile import PlatformProfile
@@ -53,7 +56,7 @@ def _setting_float(name: str, default: float) -> float:
 
 
 def cache_ttl_seconds() -> float:
-    return _setting_float("AI_COACH_RECOMMEND_CACHE_TTL_SECONDS", 6 * 60 * 60)
+    return _setting_float("AI_COACH_RECOMMEND_CACHE_TTL_SECONDS", 24 * 60 * 60)
 
 
 def _json_default(value: Any) -> Any:
@@ -109,9 +112,24 @@ def cache_key(user_id: int, fingerprint: str) -> str:
     return f"coach:recommend:{user_id}:{fingerprint}"
 
 
-def get_cached(user_id: int, fingerprint: str) -> Optional[dict]:
+def get_cached(user_id: int, fingerprint: str, db: Session | None = None,
+               fresh_from_db: bool = False) -> Optional[dict]:
     """Return the cached entry ``{"refreshed_at": ..., "payload": {...}}``."""
-    return _cache.get(cache_key(user_id, fingerprint))
+    if not fresh_from_db:
+        cached = _cache.get(cache_key(user_id, fingerprint))
+        if cached is not None:
+            return cached
+    if db is None:
+        return None
+    row = db.query(CoachRecommendationCache).filter(
+        CoachRecommendationCache.user_id == user_id,
+        CoachRecommendationCache.fingerprint == fingerprint,
+        CoachRecommendationCache.refreshed_at > datetime.fromtimestamp(time.time() - cache_ttl_seconds(), timezone.utc),
+    ).first()
+    if row is None:
+        return None
+    refreshed = row.refreshed_at
+    return {"payload": row.payload, "refreshed_at": refreshed.isoformat()}
 
 
 def set_cached(
@@ -119,6 +137,7 @@ def set_cached(
     fingerprint: str,
     payload: dict,
     refreshed_at: Optional[datetime] = None,
+    db: Session | None = None,
 ) -> None:
     ts = refreshed_at or datetime.now(timezone.utc)
     entry = {
@@ -126,16 +145,27 @@ def set_cached(
         "payload": payload,
     }
     _cache.set(cache_key(user_id, fingerprint), entry, cache_ttl_seconds())
+    if db is not None:
+        db.merge(CoachRecommendationCache(user_id=user_id, fingerprint=fingerprint,
+                                          payload=payload, refreshed_at=ts))
+        db.commit()
 
 
 @contextmanager
-def generation_lock(user_id: int, fingerprint: str) -> Iterator[None]:
+def generation_lock(user_id: int, fingerprint: str, db: Session | None = None) -> Iterator[None]:
     """Hold a per-fingerprint lock while generating + storing a result."""
     key = cache_key(user_id, fingerprint)
     with _generation_locks_guard:
         lock = _generation_locks.setdefault(key, threading.Lock())
     with lock:
-        yield
+        # PostgreSQL transaction lock prevents duplicate generation across
+        # separate Render workers; SQLite retains the local lock for tests.
+        bind = db.get_bind() if db is not None else engine
+        with bind.begin() as connection:
+            if connection.dialect.name == "postgresql":
+                connection.execute(text("SELECT pg_advisory_xact_lock(:key)"),
+                                   {"key": user_id})
+            yield
 
 
 def clear() -> None:

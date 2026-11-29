@@ -45,13 +45,18 @@ from app.services.agent_tools import (
 from app.services.gemini_service import (
     KIND_AUTH,
     KIND_BAD_REQUEST,
+    KIND_DAILY_QUOTA,
+    KIND_RATE_LIMITED,
     KIND_UNKNOWN,
     GeminiNotConfiguredError,
     GeminiProviderError,
     _provider_error_for_kind,
+    _extract_status_code,
     classify_gemini_exception,
     retry_delay_seconds,
+    provider_retry_delay,
 )
+from app.services.gemini_quota import GeminiQuotaExceeded, reserve_attempt
 
 logger = logging.getLogger(__name__)
 
@@ -760,7 +765,8 @@ class _GeminiToolAgent:
             self._client = genai.Client(
                 api_key=api_key,
                 http_options=types.HttpOptions(
-                    timeout=self._timeout * 1000  # HttpOptions.timeout is ms
+                    timeout=self._timeout * 1000,  # HttpOptions.timeout is ms
+                    retry_options=types.HttpRetryOptions(attempts=1),
                 ),
             )
             self._configured = True
@@ -771,19 +777,20 @@ class _GeminiToolAgent:
         # Model chain: primary first, optional verified fallback second.
         # Read defensively — tests patch ``settings`` with a bare MagicMock.
         primary = getattr(settings, "GEMINI_MODEL", None)
-        self._models = [
-            primary if isinstance(primary, str) and primary else "gemini-3.5-flash"
-        ]
+        self._models = [primary] if isinstance(primary, str) and primary.strip() else []
         fallback = getattr(settings, "GEMINI_FALLBACK_MODEL", None)
         if (
             isinstance(fallback, str)
             and fallback.strip()
+            and self._models
             and fallback != self._models[0]
         ):
             self._models.append(fallback)
+        if not self._models:
+            self._configured = False
 
-        retries = getattr(settings, "GEMINI_MAX_RETRIES", 2)
-        self._max_retries = retries if isinstance(retries, int) else 2
+        retries = getattr(settings, "GEMINI_MAX_RETRIES", 1)
+        self._max_retries = max(0, retries) if isinstance(retries, int) else 1
         base = getattr(settings, "GEMINI_RETRY_BASE_DELAY_SECONDS", 0.5)
         self._base_delay = float(base) if isinstance(base, (int, float)) else 0.5
         cap = getattr(settings, "GEMINI_RETRY_MAX_DELAY_SECONDS", 8.0)
@@ -839,8 +846,8 @@ class _GeminiToolAgent:
         if not self._configured or self._client is None:
             return AgentRecommendationResult(
                 error=(
-                    "Gemini API key not configured. "
-                    "Set GEMINI_API_KEY in the backend .env file."
+                    "Gemini is not configured. Set GEMINI_API_KEY and GEMINI_MODEL "
+                    "in the backend environment."
                 ),
                 has_sufficient_data=False,
             )
@@ -850,10 +857,8 @@ class _GeminiToolAgent:
 
         except GeminiProviderError as exc:
             logger.warning(
-                "RecommendationAgent: provider error kind=%s user_id=%d: %s",
+                "RecommendationAgent: provider error kind=%s",
                 exc.kind,
-                self._user_id,
-                exc,
             )
             return AgentRecommendationResult(
                 error=str(exc),
@@ -863,13 +868,11 @@ class _GeminiToolAgent:
 
         except Exception as exc:
             logger.error(
-                "RecommendationAgent: unexpected error type=%s user_id=%d: %s",
+                "RecommendationAgent: unexpected error type=%s",
                 type(exc).__name__,
-                self._user_id,
-                exc,
             )
             return AgentRecommendationResult(
-                error=f"Agent error: {type(exc).__name__}: {exc}",
+                error="AI recommendations could not be generated.",
                 has_sufficient_data=False,
             )
 
@@ -894,11 +897,11 @@ class _GeminiToolAgent:
                 prefetched[tool_name] = self._dispatcher.dispatch(tool_name, {})
             except Exception as exc:  # pragma: no cover
                 logger.warning(
-                    "RecommendationAgent: prefetch tool=%s failed: %s",
+                    "RecommendationAgent: prefetch tool=%s failed type=%s",
                     tool_name,
-                    exc,
+                    type(exc).__name__,
                 )
-                prefetched[tool_name] = {"error": str(exc)}
+                prefetched[tool_name] = {"error": "unavailable"}
 
         try:
             prefetched["disliked_recommendations"] = (
@@ -907,13 +910,18 @@ class _GeminiToolAgent:
                 )
             )
         except Exception as exc:
-            logger.warning("RecommendationAgent: disliked recommendations prefetch failed: %s", exc)
+            logger.warning("RecommendationAgent: disliked recommendations prefetch failed type=%s", type(exc).__name__)
             prefetched["disliked_recommendations"] = []
 
         # ------------------------------------------------------------------
         # Phase 2: Build first user message with prefetched data.
         # ------------------------------------------------------------------
-        prefetch_json = json.dumps(prefetched, default=str)
+        # Keep profile context bounded even for users with long histories.
+        compact_prefetch = {}
+        for name, value in prefetched.items():
+            serialized = json.dumps(value, default=str)
+            compact_prefetch[name] = value if len(serialized) <= 3000 else serialized[:3000] + "... (truncated)"
+        prefetch_json = json.dumps(compact_prefetch, default=str)
         first_message = (
             "Here is your pre-fetched performance data. "
             "Do NOT call these tools again — the data is already included below.\n\n"
@@ -1040,10 +1048,12 @@ class _GeminiToolAgent:
         last_kind = KIND_UNKNOWN
         last_exc: BaseException | None = None
 
-        for model in self._models:
+        for model_index, model in enumerate(self._models):
             for attempt in range(self._max_retries + 1):
                 start = time.monotonic()
+                retry_after = None
                 try:
+                    reserve_attempt(self._db.get_bind())
                     response = self._client.models.generate_content(  # type: ignore[union-attr]
                         model=model,
                         contents=contents,
@@ -1051,29 +1061,35 @@ class _GeminiToolAgent:
                     )
                     logger.info(
                         "gemini_call endpoint=%s model=%s "
-                        "attempt=%d outcome=success duration_ms=%.0f",
+                        "attempt=%d outcome=success duration_ms=%.0f status=200 fallback=%s",
                         self._log_endpoint,
                         model,
                         attempt,
                         (time.monotonic() - start) * 1000,
+                        model_index > 0,
                     )
                     self.last_usage = self._extract_usage(response)
                     self.last_model = model
                     return response
+                except GeminiQuotaExceeded as exc:
+                    raise GeminiProviderError(str(exc), kind=KIND_DAILY_QUOTA if exc.daily else KIND_RATE_LIMITED) from exc
                 except Exception as exc:
                     duration_ms = (time.monotonic() - start) * 1000
                     kind, retryable = classify_gemini_exception(exc)
                     logger.warning(
                         "gemini_call endpoint=%s model=%s "
-                        "attempt=%d outcome=%s duration_ms=%.0f",
+                        "attempt=%d outcome=%s duration_ms=%.0f status=%s fallback=%s",
                         self._log_endpoint,
                         model,
                         attempt,
                         kind,
                         duration_ms,
+                        _extract_status_code(exc),
+                        model_index > 0,
                     )
                     last_kind = kind
                     last_exc = exc
+                    retry_after = provider_retry_delay(exc)
 
                     if not retryable:
                         if kind in (KIND_AUTH, KIND_BAD_REQUEST):
@@ -1085,6 +1101,9 @@ class _GeminiToolAgent:
                         delay = retry_delay_seconds(
                             attempt, self._base_delay, self._max_delay
                         )
+                        delay = max(delay, retry_after or 0.0)
+                        if delay > self._max_delay:
+                            break
                         logger.debug(
                             "gemini_call endpoint=%s model=%s retry_in=%.2fs",
                             self._log_endpoint,
@@ -1396,11 +1415,13 @@ class _GeminiToolAgent:
         last_kind = KIND_UNKNOWN
         last_exc: BaseException | None = None
 
-        for model in self._models:
+        for model_index, model in enumerate(self._models):
             for attempt in range(self._max_retries + 1):
                 start = time.monotonic()
                 turn_emitted = False
+                retry_after = None
                 try:
+                    reserve_attempt(self._db.get_bind())
                     stream = self._client.models.generate_content_stream(  # type: ignore[union-attr]
                         model=model,
                         contents=contents,
@@ -1528,20 +1549,25 @@ class _GeminiToolAgent:
                         ),
                     )
                     return
+                except GeminiQuotaExceeded as exc:
+                    raise GeminiProviderError(str(exc), kind=KIND_DAILY_QUOTA if exc.daily else KIND_RATE_LIMITED) from exc
                 except Exception as exc:
                     duration_ms = (time.monotonic() - start) * 1000
                     kind, retryable = classify_gemini_exception(exc)
                     logger.warning(
                         "gemini_call endpoint=%s model=%s "
-                        "attempt=%d outcome=%s duration_ms=%.0f stream=true",
+                        "attempt=%d outcome=%s duration_ms=%.0f stream=true status=%s fallback=%s",
                         log_endpoint,
                         model,
                         attempt,
                         kind,
                         duration_ms,
+                        _extract_status_code(exc),
+                        model_index > 0,
                     )
                     last_kind = kind
                     last_exc = exc
+                    retry_after = provider_retry_delay(exc)
 
                     if turn_emitted:
                         # Tokens already reached the client — a retry would
@@ -1558,6 +1584,9 @@ class _GeminiToolAgent:
                         delay = retry_delay_seconds(
                             attempt, self._base_delay, self._max_delay
                         )
+                        delay = max(delay, retry_after or 0.0)
+                        if delay > self._max_delay:
+                            break
                         logger.debug(
                             "gemini_call endpoint=%s model=%s retry_in=%.2fs",
                             log_endpoint,
@@ -1715,8 +1744,8 @@ class CoachChatAgent(_GeminiToolAgent):
         if not self._configured or self._client is None:
             return CoachChatResult(
                 error=(
-                    "Gemini API key not configured. "
-                    "Set GEMINI_API_KEY in the backend .env file."
+                    "Gemini is not configured. Set GEMINI_API_KEY and GEMINI_MODEL "
+                    "in the backend environment."
                 ),
                 tool_calls_made=tool_calls,
             )
@@ -1753,10 +1782,8 @@ class CoachChatAgent(_GeminiToolAgent):
 
         except GeminiProviderError as exc:
             logger.warning(
-                "CoachChatAgent: provider error kind=%s user_id=%d: %s",
+                "CoachChatAgent: provider error kind=%s",
                 exc.kind,
-                self._user_id,
-                exc,
             )
             return CoachChatResult(
                 error=str(exc),
@@ -1767,13 +1794,11 @@ class CoachChatAgent(_GeminiToolAgent):
 
         except Exception as exc:
             logger.error(
-                "CoachChatAgent: unexpected error type=%s user_id=%d: %s",
+                "CoachChatAgent: unexpected error type=%s",
                 type(exc).__name__,
-                self._user_id,
-                exc,
             )
             return CoachChatResult(
-                error=f"Chat agent error: {type(exc).__name__}: {exc}",
+                error="AI chat could not be generated.",
                 tool_calls_made=tool_calls,
             )
 
@@ -1798,8 +1823,8 @@ class CoachChatAgent(_GeminiToolAgent):
                 "type": "error",
                 "error_kind": "not_configured",
                 "error": (
-                    "Gemini API key not configured. "
-                    "Set GEMINI_API_KEY in the backend .env file."
+                    "Gemini is not configured. Set GEMINI_API_KEY and GEMINI_MODEL "
+                    "in the backend environment."
                 ),
             }
             return
@@ -1854,10 +1879,8 @@ class CoachChatAgent(_GeminiToolAgent):
 
         except GeminiProviderError as exc:
             logger.warning(
-                "CoachChatAgent stream: provider error kind=%s user_id=%d: %s",
+                "CoachChatAgent stream: provider error kind=%s",
                 exc.kind,
-                self._user_id,
-                exc,
             )
             yield {
                 "type": "error",
@@ -1867,10 +1890,8 @@ class CoachChatAgent(_GeminiToolAgent):
 
         except Exception as exc:
             logger.error(
-                "CoachChatAgent stream: unexpected error type=%s user_id=%d: %s",
+                "CoachChatAgent stream: unexpected error type=%s",
                 type(exc).__name__,
-                self._user_id,
-                exc,
             )
             yield {
                 "type": "error",

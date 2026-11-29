@@ -10,9 +10,17 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _reset_coach_singletons():
+def _reset_coach_singletons(monkeypatch):
     from app.core.rate_limit import rate_limiter
+    from app.core.config import settings
     from app.services import coach_cache
+
+    # Most unit tests mock Gemini responses; they should not share a tiny
+    # production budget or depend on a real model identifier.
+    monkeypatch.setattr(settings, "GEMINI_REQUESTS_PER_MINUTE", 0)
+    monkeypatch.setattr(settings, "GEMINI_REQUESTS_PER_DAY", 0)
+    if not settings.GEMINI_MODEL:
+        monkeypatch.setattr(settings, "GEMINI_MODEL", "test-model")
 
     coach_cache.clear()
     rate_limiter.reset()
