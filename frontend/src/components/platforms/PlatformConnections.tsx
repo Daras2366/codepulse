@@ -54,7 +54,7 @@ function ProfileCard({
   onDelete: () => void;
   isSyncing: boolean;
   syncError: unknown;
-  syncResult?: SyncResult;
+  syncResult?: SyncResult | undefined;
   showSyncResult: boolean;
 }) {
   const isCodeforces = profile.platform === "codeforces";

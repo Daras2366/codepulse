@@ -30,7 +30,12 @@ function buildActivityHeatmap(activity: GenericActivityItem[] = []) {
   let peak = 0;
 
   for (const item of activity) {
-    const key = "activity_date" in item && item.activity_date ? item.activity_date : item.date;
+    const key =
+      "activity_date" in item && item.activity_date
+        ? item.activity_date
+        : "date" in item
+          ? item.date
+          : undefined;
     if (key) {
       counts.set(key, item.total_submissions);
       if (item.total_submissions > peak) peak = item.total_submissions;

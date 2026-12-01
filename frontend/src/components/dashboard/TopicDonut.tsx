@@ -127,7 +127,7 @@ function buildDonutSlices(
       name: "Other",
       value: combinedOtherCount,
       percentage: otherPct,
-      color: TOPIC_COLORS["Other"],
+      color: TOPIC_COLORS["Other"] ?? "#D8D4C8",
     });
   }
 
