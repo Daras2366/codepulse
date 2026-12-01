@@ -28,9 +28,9 @@ From `backend/` (env vars required because `app.core.config` loads settings):
 DATABASE_URL=sqlite:///./t.db SECRET_KEY=x ALGORITHM=HS256 \
     python -m evals.run_eval --mode candidates --out evals/results/run.json
 
-# Full Gemini agent — requires a real GEMINI_API_KEY
+# Full Gemini agent — requires a real GEMINI_API_KEY and verified GEMINI_MODEL
 DATABASE_URL=sqlite:///./t.db SECRET_KEY=x ALGORITHM=HS256 \
-    GEMINI_API_KEY=... python -m evals.run_eval --mode agent --out evals/results/run.json
+    GEMINI_API_KEY=... GEMINI_MODEL=... python -m evals.run_eval --mode agent --out evals/results/run.json
 
 # Include the 3 Stage 3 failure-pattern profiles (either mode)
 ... python -m evals.run_eval --mode candidates --include-failure-profiles

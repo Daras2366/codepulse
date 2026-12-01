@@ -1,5 +1,7 @@
 # CodePulse – System Architecture
 
+> **Document status:** This is a design reference. The current backend uses the layers shown below; LeetCode and Codeforces are the implemented sync integrations. Some diagrams and path sketches are conceptual. See the [README](../../README.md) and source tree for current deployment and file locations.
+
 ## Overview
 
 CodePulse follows a layered backend architecture that separates business logic, database access, API endpoints, and external platform integrations.
@@ -36,9 +38,8 @@ Each layer has a single responsibility, making the codebase modular, maintainabl
         +----------------+                 +----------------------+
         | Repositories   |                 | LeetCode            |
         +-------+--------+                 | Codeforces          |
-                |                          | CodeChef            |
-                ▼                          | AtCoder             |
-        +----------------+                 +----------------------+
+                ▼                          +----------------------+
+        +----------------+
         | PostgreSQL DB  |
         +----------------+
 ```
@@ -180,13 +181,9 @@ This module contains all communication with external platforms.
 Examples
 
 ```
-LeetCodeClient
+LeetCode client
 
-CodeforcesClient
-
-CodeChefClient
-
-AtCoderClient
+Codeforces client
 ```
 
 These services fetch user data but never interact directly with the database.
@@ -448,12 +445,10 @@ The architecture allows adding new platforms without changing the existing code 
 Example
 
 ```
-Current
+Current synchronization
 
 LeetCode
 Codeforces
-CodeChef
-AtCoder
 
 ↓
 
@@ -465,7 +460,7 @@ GeeksforGeeks
 Kattis
 ```
 
-Only a new integration service is required.
+New platform support also requires route, sync, normalization and test work.
 
 The existing database schema remains unchanged.
 

@@ -67,7 +67,7 @@ export function useAnalytics(selectedPlatforms: Platform[] = [], timeRange: Time
   // Use selected platforms if provided, otherwise use all available platforms
   const activePlatforms =
     selectedPlatforms.length > 0 ? selectedPlatforms : profiles.map((p) => p.platform);
-  const rangeDays = RANGE_DAYS[timeRange];
+  const rangeDays = RANGE_DAYS[timeRange] ?? undefined;
 
   // Aggregate queries (multi-platform)
   const aggregateRating = useQuery({

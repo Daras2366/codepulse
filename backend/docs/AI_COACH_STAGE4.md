@@ -1,9 +1,11 @@
-# AI Coach — Stage 4: Cache, Rate Limiting, Observability & Feedback
+# AI Coach persistence, rate limits, observability and feedback
+
+This document describes the implemented backend behavior. See the [AI Coach guide](../../docs/AI_COACH.md) for setup and model checks.
 
 ## Recommendation caching (`POST /ai-coach/recommend`)
 
 - Successful, validated results are cached **per authenticated user** for
-  `AI_COACH_RECOMMEND_CACHE_TTL_SECONDS` (default 6h).
+  `AI_COACH_RECOMMEND_CACHE_TTL_SECONDS` (default 24h).
 - Cache key = SHA-256 over a deterministic JSON payload containing:
   user id, total submission count, latest submission id + `submitted_at`,
   active goal ids + `updated_at`, `GEMINI_MODEL`, and
@@ -13,13 +15,13 @@
   quota, and replaces the cached entry after a successful run.
 - Only successful results are cached — provider errors, parse failures and
   not-configured responses are never stored.
-- Implementation: `app/core/cache.py` (`InProcessTTLCache`) behind
-  `app/services/coach_cache.py`. A Redis-backed store can replace the
-  in-process cache without changing the endpoint.
+- Implementation: `app/services/coach_cache.py` keeps a fast in-process copy
+  and persists successful responses in PostgreSQL (`coach_recommendation_cache`).
+  PostgreSQL advisory locks coordinate generation across workers.
 
-**Limitation:** the cache is per-process. Multiple app workers each keep
-their own copy — a user may get a cache miss on a different worker. This is
-acceptable for cost reduction, not a correctness mechanism.
+The in-process copy is an optimization; a different worker can read the
+persisted response. The cache fingerprint changes when relevant user inputs
+change, so a prior response is not reused after those changes.
 
 ## Rate limiting
 
@@ -34,8 +36,10 @@ acceptable for cost reduction, not a correctness mechanism.
 
 **Limitation:** `app/core/rate_limit.py` (`InProcessRateLimiter`) is
 in-process. With N workers the effective global limit is roughly
-`limit * N`. It does **not** provide globally shared limits — a distributed
-store is required for that.
+`limit * N`. Separately, `app/services/gemini_quota.py` reserves each outbound
+Gemini attempt atomically in PostgreSQL, using
+`GEMINI_REQUESTS_PER_MINUTE` (default 5) and `GEMINI_REQUESTS_PER_DAY`
+(default 20). These global budgets include retries and fallback calls.
 
 ## Observability (`coach_runs`)
 

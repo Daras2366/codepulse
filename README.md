@@ -1,5 +1,7 @@
 # CodePulse
 
+[![CI](https://github.com/Daras2366/codepulse/actions/workflows/ci.yml/badge.svg)](https://github.com/Daras2366/codepulse/actions/workflows/ci.yml)
+
 **Track your coding progress. Understand your weaknesses. Practice with a plan.**
 
 CodePulse is a full-stack competitive programming analytics platform that consolidates coding activity from LeetCode and Codeforces into a unified dashboard. It combines structured performance analytics with a personalized AI coach to help developers identify weak topics, monitor consistency, and choose relevant problems for their next practice session.
@@ -16,12 +18,13 @@ Built with React, TypeScript, FastAPI, PostgreSQL, and Google Gemini.
 - [Getting started](#getting-started)
 - [API overview](#api-overview)
 - [Testing and evaluation](#testing-and-evaluation)
+- [Continuous integration](#continuous-integration)
 - [Deployment](#deployment)
 - [Repository structure](#repository-structure)
 - [Limitations and future work](#limitations-and-future-work)
 
 ## Features
-    
+
 | Module | Capabilities |
 | --- | --- |
 | Dashboard | Unified progress overview, platform summaries, solved counts, activity and rating visualizations |
@@ -153,8 +156,8 @@ The AI coach requires a compatible Gemini model and valid API credentials. Provi
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/Daras2366/codepulse-insights.git
-cd codepulse-insights
+git clone https://github.com/Daras2366/codepulse.git
+cd codepulse
 ```
 
 If the repository has been renamed, use its current clone URL instead.
@@ -214,7 +217,7 @@ cd frontend
 npm ci
 ```
 
-Create `frontend/.env.local`:
+Copy [`frontend/.env.example`](frontend/.env.example) to `frontend/.env.local` (or set the variable in your shell):
 
 ```dotenv
 VITE_API_BASE_URL=http://127.0.0.1:8000
@@ -237,7 +240,7 @@ python scripts/test_gemini_models.py --models MODEL_ID --capabilities text strea
 
 Set `GEMINI_MODEL` to a compatible identifier and restart the backend. Set `GEMINI_FALLBACK_MODEL` only if a secondary model has passed the relevant capability checks. Probes consume API quota; compatibility is not a guarantee of capacity.
 
-See [AI Coach setup](AI_COACH_SETUP.md) for additional configuration.
+See the [AI Coach guide](docs/AI_COACH.md) for additional configuration and the [documentation index](docs/README.md) for backend design references.
 
 ### Configuration reference
 
@@ -249,10 +252,12 @@ See [AI Coach setup](AI_COACH_SETUP.md) for additional configuration.
 | `FRONTEND_URL` | Allowed frontend origin; default `http://localhost:5173` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Access token lifetime; 60 |
 | `CODEFORCES_SUBMISSION_LIMIT` | Maximum submissions per sync; 1000 |
+| `CODEFORCES_SUBMISSION_PAGE_SIZE` | Submissions per Codeforces page; 100 |
 | `GEMINI_API_KEY` | AI provider credential |
 | `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL` | Verified primary / optional fallback model |
 | `GEMINI_TIMEOUT_SECONDS` | Provider timeout; 30 |
 | `GEMINI_MAX_RETRIES` | Retry limit; 1 |
+| `GEMINI_RETRY_BASE_DELAY_SECONDS` / `GEMINI_RETRY_MAX_DELAY_SECONDS` | Exponential backoff bounds; 0.5 / 8 |
 | `GEMINI_REQUESTS_PER_MINUTE` | Global attempt budget; 5 |
 | `GEMINI_REQUESTS_PER_DAY` | Global attempt budget; 20 |
 | `AI_COACH_RECOMMEND_CACHE_TTL_SECONDS` | Recommendation cache TTL; 86400 |
@@ -320,6 +325,22 @@ npm run lint
 npm run build
 ```
 
+## Continuous integration
+
+[GitHub Actions](.github/workflows/ci.yml) runs on pushes and pull requests to `main`, and can be started manually. The frontend job installs the lockfile with `npm ci`, checks TypeScript and ESLint, then builds the TanStack Start app. There is no frontend automated test script in the current package. The backend job checks Alembic heads and runs the pytest suite with an isolated SQLite URL, placeholder settings, and the existing mocked provider and platform clients. It does not use Neon or a real Gemini key. Full PostgreSQL migration deployment is verified separately when applying migrations to a deployment database.
+
+Run the same checks locally from the repository root:
+
+```bash
+cd frontend
+npm ci
+npx tsc --noEmit
+npm run lint
+npm run build
+```
+
+For the backend, install `backend/requirements-dev.txt` alongside the application requirements, then set `DATABASE_URL=sqlite://`, a throwaway `SECRET_KEY`, `ALGORITHM=HS256`, `DEBUG=false`, and empty Gemini credentials before running `python -m alembic heads` and `python -m pytest -q -p no:cacheprovider` from `backend/`. The default pytest suite uses in-memory SQLite and mocks; live evaluation scripts and diagnostic API probes are not part of CI because they consume external API quota.
+
 ## Deployment
 
 A suitable hosting arrangement is Vercel for the frontend, Render for the FastAPI backend and Neon for PostgreSQL.
@@ -362,8 +383,9 @@ codepulse/
 │   │   ├── hooks/          # Data fetching and application hooks
 │   │   ├── lib/            # Shared utilities
 │   │   └── routes/         # Application pages
+│   ├── .env.example        # Public frontend API URL example
 │   └── package.json
-├── AI_COACH_SETUP.md
+├── docs/                  # Documentation index and AI Coach guide
 └── README.md
 ```
 

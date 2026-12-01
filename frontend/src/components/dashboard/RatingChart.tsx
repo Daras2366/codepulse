@@ -10,7 +10,6 @@ import {
   type TooltipProps,
   XAxis,
   YAxis,
-  type TooltipPayload,
 } from "recharts";
 
 import type {
@@ -82,14 +81,14 @@ function ChartTooltip({ active, payload, label }: TooltipProps<number, string>) 
   // Format timestamp for display
   let displayLabel = label;
   if (typeof label === "number") {
-    displayLabel = formatDate(new Date(label));
+    displayLabel = formatDate(label);
   }
 
   return (
     <div className="surface-card px-4 py-3">
       <p className="text-label uppercase text-subtle">{displayLabel}</p>
       <div className="mt-2 space-y-1.5">
-        {sorted.map((p: TooltipPayload<number, string>) => (
+        {sorted.map((p: NonNullable<TooltipProps<number, string>["payload"]>[number]) => (
           <div key={p.dataKey} className="flex items-center gap-2.5">
             <span className="h-2 w-2 rounded-full" style={{ background: p.stroke }} />
             <span className="text-caption text-muted-foreground">{p.name}</span>
@@ -212,7 +211,7 @@ export function RatingChart({
     );
 
     // Build forward-filled data for each platform
-    const platformRatings: Record<string, number[]> = {};
+    const platformRatings: Record<string, Array<number | null>> = {};
     const platformFirstEvent: Record<string, number> = {};
 
     Object.keys(platformDataMap).forEach((platform) => {
@@ -224,10 +223,9 @@ export function RatingChart({
         .filter((e) => e.platform === platform)
         .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
 
-      if (platformEvents.length > 0) {
-        platformFirstEvent[platform] = uniqueTimestamps.indexOf(
-          platformEvents[0].timestamp.getTime(),
-        );
+      const firstEvent = platformEvents[0];
+      if (firstEvent) {
+        platformFirstEvent[platform] = uniqueTimestamps.indexOf(firstEvent.timestamp.getTime());
       }
     });
 
@@ -239,15 +237,17 @@ export function RatingChart({
           .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
 
         // Find the most recent rating event at or before this timestamp
-        let rating = null;
+        let rating: number | null = null;
         for (let i = platformEvents.length - 1; i >= 0; i--) {
-          if (platformEvents[i].timestamp.getTime() <= timestamp) {
-            rating = platformEvents[i].rating;
+          const event = platformEvents[i];
+          if (event && event.timestamp.getTime() <= timestamp) {
+            rating = event.rating;
             break;
           }
         }
 
-        platformRatings[platform].push(rating);
+        const ratings = platformRatings[platform] ?? (platformRatings[platform] = []);
+        ratings.push(rating);
       });
     });
 
@@ -255,7 +255,7 @@ export function RatingChart({
     data = uniqueTimestamps.map((timestamp, index) => {
       const point: ChartDataPoint = { timestamp };
       Object.keys(platformDataMap).forEach((platform) => {
-        point[platform] = platformRatings[platform][index];
+        point[platform] = platformRatings[platform]?.[index];
       });
       return point;
     });
@@ -299,8 +299,9 @@ export function RatingChart({
     // Single platform mode - use actual timestamps with forward-fill
     data = rating.history
       .map((item) => {
-        const rawDate = "recorded_at" in item ? item.recorded_at : item.date;
-        const dateObj = normalizeDate(rawDate);
+        const historyItem: { recorded_at?: string | number; date?: string | number } = item;
+        const rawDate = "recorded_at" in historyItem ? historyItem.recorded_at : historyItem.date;
+        const dateObj = normalizeDate(rawDate ?? "");
         return {
           timestamp: dateObj.getTime(),
           rating: item.rating,
@@ -396,7 +397,7 @@ export function RatingChart({
                     ? "CodeChef"
                     : p === "atcoder"
                       ? "AtCoder"
-                      : p.charAt(0).toUpperCase() + p.slice(1);
+                      : String(p).charAt(0).toUpperCase() + String(p).slice(1);
             return (
               <button
                 key={p}
@@ -456,7 +457,7 @@ export function RatingChart({
                 dy={10}
                 minTickGap={80}
                 tickFormatter={(value) => {
-                  const label = formatDate(new Date(value));
+                  const label = formatDate(value);
                   return label;
                 }}
               />

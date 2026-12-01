@@ -113,7 +113,7 @@ export function GoalCard({
         goalTitle={progress.title}
         onConfirm={confirmDelete}
         onCancel={() => setShowDeleteConfirm(false)}
-        isDeleting={isDeleting}
+        isDeleting={isDeleting ?? false}
       />
     </article>
   );

@@ -47,8 +47,10 @@ function deriveInitials(username: string | undefined, fullName: string | null | 
   // Prefer full_name initials (e.g. "Jane Doe" → "JD")
   if (fullName) {
     const parts = fullName.trim().split(/\s+/);
-    if (parts.length >= 2 && parts[0] && parts[parts.length - 1]) {
-      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    const first = parts[0];
+    const last = parts[parts.length - 1];
+    if (parts.length >= 2 && first && last) {
+      return (first.charAt(0) + last.charAt(0)).toUpperCase();
     }
     if (fullName) {
       return fullName.slice(0, 2).toUpperCase();
