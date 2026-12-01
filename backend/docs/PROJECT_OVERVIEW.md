@@ -1,5 +1,7 @@
 # CodePulse – Project Overview
 
+> **Document status:** This began as a project plan. The [README](../../README.md) describes the current product. Sections headed "Future" describe proposals, not deployed features.
+
 ## Overview
 
 CodePulse is a full-stack competitive programming analytics platform that helps programmers monitor their progress across multiple coding platforms from a single dashboard.
@@ -36,12 +38,10 @@ CodePulse solves this problem by providing a centralized analytics dashboard.
 
 ---
 
-# Supported Platforms (Version 1)
+# Platform support
 
-- LeetCode
-- Codeforces
-- CodeChef
-- AtCoder
+- Implemented synchronization: LeetCode and Codeforces.
+- Planned only: CodeChef and AtCoder. Their names may appear in shared platform types, but there are no active sync clients for them.
 
 The architecture is designed so additional platforms can be integrated without changing the database schema.
 
@@ -62,14 +62,9 @@ The architecture is designed so additional platforms can be integrated without c
 
 Users can connect multiple competitive programming accounts.
 
-Example:
-
-- LeetCode
-- Codeforces
-- CodeChef
-- AtCoder
-
-Each connected profile can be synchronized independently.
+Currently synchronized accounts are LeetCode and Codeforces. CodeChef and
+AtCoder are platform expansion ideas; they cannot be synchronized through the
+current routes. Supported profiles can be synchronized independently.
 
 ---
 
@@ -227,6 +222,4 @@ Each layer has a single responsibility, making the application modular and maint
 
 # Project Status
 
-Current Phase:
-
-Backend architecture and database development.
+Current status: the React frontend and FastAPI backend are implemented and deployed. For current feature and deployment details, use the [README](../../README.md); earlier objectives and future scope above are retained as design history.

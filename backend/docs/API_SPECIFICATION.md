@@ -1,5 +1,7 @@
 # CodePulse – API Specification
 
+> **Document status:** This is a design reference, not the authoritative live schema. Check FastAPI's `/docs` endpoint and [router source](../app/routers/) for current paths, validation and response bodies. The implemented AI Coach paths are summarized near the end of this document.
+
 ## Overview
 
 The CodePulse backend exposes a RESTful API built using FastAPI.
@@ -530,34 +532,23 @@ Authorization: Bearer <JWT_TOKEN>
 
 ---
 
-# API Response Format
+# API response format
 
-Successful response
-
-```json
-{
-  "success": true,
-  "data": {}
-}
-```
-
-Error response
-
-```json
-{
-  "success": false,
-  "message": "Description of error"
-}
-```
+Earlier JSON envelope examples were a proposal and are **not** the current
+global API contract. FastAPI routes return their declared response models
+directly; validation and HTTP errors normally use a `detail` field. Consult
+the live `/docs` page for each endpoint's actual schema.
 
 ---
 
-# Future APIs
+# Implemented AI Coach APIs
 
-Version 2 may include
+The current router provides `GET /recommendations` for deterministic advice,
+`POST /ai-coach/recommend` for Gemini-assisted problem recommendations,
+`POST /ai-coach/chat` and `POST /ai-coach/chat/stream` for chat,
+`POST /ai-coach/feedback`, `GET /ai-coach/study-plan`, and
+`GET /ai-coach/upcoming-contests`. Consult `/docs` for the current schemas.
 
-- AI Coach
-- Friends
-- Notifications
-- Study Plans
-- Admin Dashboard
+# Proposed APIs
+
+Friends, notifications, and an admin dashboard remain proposals.

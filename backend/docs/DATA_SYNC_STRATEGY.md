@@ -1,17 +1,19 @@
 # CodePulse – Data Synchronization Strategy
 
+> **Document status:** This retains the original design sequence. The current sync routes implement LeetCode and Codeforces. Steps worded "should" are design goals; check [sync service code](../app/services/sync_service.py) for actual transaction boundaries and import behavior.
+
 ## Overview
 
 The core functionality of CodePulse depends on synchronizing competitive programming data from external platforms.
 
 The synchronization process is responsible for importing, updating, and normalizing user data while preventing duplicates.
 
-Version 1 supports:
+Current synchronization supports:
 
 - LeetCode
 - Codeforces
-- CodeChef
-- AtCoder
+
+CodeChef and AtCoder remain proposed platform integrations.
 
 ---
 

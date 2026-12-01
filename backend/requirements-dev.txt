@@ -1,0 +1,2 @@
+# Tools used by the existing backend test suite and CI.
+pytest>=9,<10

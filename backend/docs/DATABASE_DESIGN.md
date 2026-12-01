@@ -1,5 +1,7 @@
 # CodePulse – Database Design
 
+> **Document status:** This describes the core relational design. [SQLAlchemy models](../app/models/) and [Alembic migrations](../alembic/versions/) define the current schema, including later AI Coach and analytics tables not covered by the numbered list below.
+
 ## Overview
 
 CodePulse is designed as a multi-platform competitive programming analytics platform. The database stores normalized source-of-truth information from supported coding platforms while keeping derived analytics separate from persistent storage.
@@ -13,12 +15,12 @@ The primary goals of the database design are:
 - Allow easy expansion for future platforms
 - Follow Third Normal Form (3NF)
 
-The current version supports:
+The implemented platform synchronization supports:
 
 - LeetCode
 - Codeforces
-- CodeChef
-- AtCoder
+
+CodeChef and AtCoder are planned integrations, not current sync sources.
 
 The schema is platform-independent, allowing additional platforms to be integrated without modifying the database structure.
 
@@ -537,7 +539,7 @@ to optimize filtering, searching, sorting, and dashboard analytics.
 
 # Source of Truth
 
-The database stores only raw platform data.
+The database stores platform records and application records, including users, goals, achievements and AI Coach observability and feedback.
 
 Examples of stored data:
 
@@ -559,7 +561,13 @@ The following are **not stored** and are computed dynamically:
 - Submission heatmap
 - Platform comparison
 - Dashboard statistics
-- AI recommendations
+- Deterministic recommendation calculations (computed when requested)
+
+Validated AI problem recommendations and their feedback are persisted in
+`coach_recommendations` and `coach_feedback`. Successful AI recommendation
+responses can also be cached in `coach_recommendation_cache` for a configurable
+TTL. `gemini_quota` records global Gemini attempt counts; `coach_runs` stores
+execution metadata without full prompts.
 
 ---
 

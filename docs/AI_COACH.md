@@ -1,58 +1,60 @@
-# CodePulse AI Coach Setup Guide
+# AI Coach
+
+For general installation and deployment, use the [project README](../README.md). This guide covers AI Coach behavior and model setup.
 
 ## Overview
 
-The CodePulse AI Coach provides personalized DSA practice recommendations and an interactive chat interface powered by Google's Gemini API. It analyzes your actual performance data from Codeforces, LeetCode, and other platforms to provide actionable advice.
+CodePulse provides deterministic practice recommendations from stored performance data. With a configured Gemini model, it also provides tool-assisted problem recommendations and streaming chat. Current synchronization supports Codeforces and LeetCode.
 
 ## Architecture
 
 ### Backend Components
 
-1. **PerformanceAnalyzer** (`backend/app/services/performance_analyzer.py`)
+1. **PerformanceAnalyzer** ([source](../backend/app/services/performance_analyzer.py))
    - Analyzes user performance from stored data
    - Calculates topic strength, difficulty coverage, consistency, contest performance
    - Returns structured PerformanceProfile
 
-2. **RecommendationService** (`backend/app/services/recommendation_service.py`)
+2. **RecommendationService** ([source](../backend/app/services/recommendation_service.py))
    - Generates prioritized recommendations from PerformanceProfile
    - Identifies weak topics, difficulty gaps, consistency issues
    - All calculations are deterministic, no LLM involvement
 
-3. **GeminiService** (`backend/app/services/gemini_service.py`)
-   - Wrapper for Google Gemini API
-   - Generates conversational responses based on performance context
-   - Includes safety constraints and input validation
+3. **GeminiService and agents** ([service](../backend/app/services/gemini_service.py), [agents](../backend/app/services/recommendation_agent.py))
+   - Configure primary and optional fallback models through environment variables
+   - Use tool calling for recommendations and streaming chat; the service also supports a legacy Interactions chat path
+   - Apply bounded retries and a PostgreSQL-backed global attempt budget
 
-4. **Recommendations Router** (`backend/app/routers/recommendations.py`)
+4. **Recommendations Router** ([source](../backend/app/routers/recommendations.py))
    - `GET /recommendations` - Returns personalized recommendations
    - `POST /ai-coach/chat` - Chat with AI Coach
-   - All endpoints require JWT authentication
+   - `POST /ai-coach/recommend`, `POST /ai-coach/chat/stream` and `POST /ai-coach/feedback` support Gemini recommendations, streaming chat and feedback
+   - AI Coach endpoints require JWT authentication
 
 ### Frontend Components
 
-1. **Recommendations API** (`frontend/src/api/recommendations.ts`)
+1. **Recommendations API** ([source](../frontend/src/api/recommendations.ts))
    - TypeScript interfaces for recommendation and chat responses
    - API client functions using existing authentication
 
-2. **AI Coach Route** (`frontend/src/routes/ai-coach.tsx`)
+2. **AI Coach Route** ([source](../frontend/src/routes/ai-coach.tsx))
    - Displays personalized recommendations
    - Interactive chat interface with conversation history
    - Loading, error, and insufficient-data states
 
 ## Environment Configuration
 
-### Required Environment Variables
+### Gemini environment variables
 
 Add these to your backend environment (`.env` file in the `backend/` directory):
 
 ```bash
 # Gemini AI Coach Configuration
-# Get your API key from: https://makersuite.google.com/app/apikey
+# Get your API key from: https://aistudio.google.com/app/apikey
 GEMINI_API_KEY=your-gemini-api-key-here
 GEMINI_MODEL=<exact model ID verified for your API key>
 # Optional fallback model tried when the primary is unavailable (503/404).
-# Must be verified against BOTH generate_content (agent) and
-# interactions.create (chat) before enabling. Leave unset to disable.
+# Verify stream, tool and structured-output support before enabling.
 # GEMINI_FALLBACK_MODEL=
 # Bounded retries with exponential backoff + jitter for transient errors.
 # GEMINI_MAX_RETRIES=1
@@ -66,7 +68,7 @@ GEMINI_MODEL=<exact model ID verified for your API key>
 
 ### How to Get a Gemini API Key
 
-1. Go to [Google AI Studio](https://makersuite.google.com/app/apikey)
+1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey)
 2. Sign in with your Google account
 3. Click "Create API Key"
 4. Copy the API key
@@ -90,30 +92,6 @@ every attempt, including retries and fallback requests, in PostgreSQL. Apply
 `alembic upgrade head` before deploying this change. Recommendation responses
 are cached for 24 hours and AI generation starts only when requested.
 
-## Starting the Project
-
-### Backend
-
-```bash
-cd backend
-# Install dependencies (if not already installed)
-pip install -r requirements.txt
-
-# Start the server
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-### Frontend
-
-```bash
-cd frontend
-# Install dependencies (if not already installed)
-npm install
-
-# Start the development server
-npm run dev
-```
-
 ## Verification
 
 1. Sign in to CodePulse
@@ -126,13 +104,13 @@ npm run dev
 
 ### Testing the AI Coach Chat
 
-1. With `GEMINI_API_KEY` configured:
+1. With `GEMINI_API_KEY` and `GEMINI_MODEL` configured:
    - Type a question like "What should I practice today?"
    - You should receive a personalized response based on your data
 
-2. Without `GEMINI_API_KEY`:
+2. Without a Gemini key or model:
    - The chat will show a message indicating AI Coach is not configured
-   - Recommendations will still work (they don't require the API key)
+   - Deterministic recommendations still work; AI-generated problem recommendations require Gemini
 
 ## API Endpoints
 
@@ -210,13 +188,14 @@ Chat with the AI Coach about your performance.
 ### Provider Quota
 
 - Gemini API has free tier limits
-- If quota exhausted, chat returns 503 error
-- User sees "AI Coach unavailable" message
+- The backend reserves a global request budget before every Gemini attempt, including retries and fallback; daily exhaustion stops further attempts
+- Chat streaming reports classified failures as SSE error events; the UI retains the unsent message
+- Provider quota may differ by model and Google project; passing a capability probe does not guarantee available quota
 
 ### Conversation History
 
 - Limited to 10 messages per request
-- Limited to 1000 characters per message
+- Current message limited to 1000 characters; each history message is truncated to 8000 characters
 - Not persisted (session-only for MVP)
 
 ## Security Considerations
@@ -234,11 +213,10 @@ Chat with the AI Coach about your performance.
 3. **Input Validation**
    - Message length limited to 1000 characters
    - Conversation history limited to 10 messages
-   - Sanitized before sending to LLM
+   - Validated before sending to Gemini
 
 4. **LLM Context**
-   - Only compact summaries sent to LLM
-   - No raw database dumps or complete history
+   - The recommendation agent bounds prefetched tool context; chat sends validated history and tool results
    - System instructions prevent override
 
 ## Testing
@@ -261,7 +239,7 @@ npm run build
 
 ### "AI Coach is not configured"
 
-- Add `GEMINI_API_KEY` to backend `.env`
+- Set both `GEMINI_API_KEY` and a verified `GEMINI_MODEL` in the backend environment
 - Restart backend server
 - Refresh the page
 
@@ -271,7 +249,7 @@ npm run build
 - Solve some problems to generate meaningful recommendations
 - Refresh the AI Coach page
 
-### Chat returns 503 error
+### Chat is unavailable or returns a quota error
 
 - Check Gemini API key is valid
 - Check API quota (free tier limits)
@@ -288,9 +266,7 @@ npm run build
 Potential improvements for future versions:
 
 1. Persistent conversation history
-2. Study plan generation and tracking
-3. Problem-specific recommendations with links
-4. Rating prediction with confidence intervals
-5. Contest preparation schedules
-6. Multi-language support
-7. Alternative LLM providers (OpenAI, Anthropic)
+2. Rating prediction with confidence intervals
+3. Additional platform synchronization
+4. Multi-language support
+5. Alternative LLM providers

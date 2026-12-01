@@ -1,12 +1,10 @@
 {
-  "name": "codepulse-insights",
-  "description": "A competitive-programming progress dashboard built with React and TypeScript.",
-  "private": true,
-  "sideEffects": false,
+  "name": "codepulse",
+  "description": "A competitive programming analytics platform with a personalized AI practice coach.",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Daras2366/codepulse-insights.git"
+    "url": "git+https://github.com/Daras2366/codepulse.git"
   },
   "scripts": {
     "dev": "vite dev",
